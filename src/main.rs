@@ -7,8 +7,8 @@
 mod cli;
 
 use cli::{
-    Command, RunConfig, build_loader_invocation, env_config_from_process, parse_args, prepend_path,
-    resolve_bun_bin, resolve_runtime_1,
+    Command, RunConfig, build_loader_invocation, derive_runtime_root, env_config_from_process,
+    parse_invocation, prepend_path, resolve_bun_bin, resolve_runtime_1, resolve_shim_dir,
 };
 use std::ffi::OsString;
 use std::fs;
@@ -92,8 +92,10 @@ fn resolve_verified_entry(dir: &Path, entry: &str) -> Result<(PathBuf, PathBuf),
     Ok((canon_dir, canon_entry))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn exec_bun(
     runtime_1: &Path,
+    runner_root: Option<&Path>,
     bun_bin: &Path,
     bun_args: &[OsString],
     run_ctx: Option<(&RunConfig, &Path, &WritableDirs)>,
@@ -118,8 +120,16 @@ fn exec_bun(
         cmd.env("OPENSSL_MODULES", ossl_dir);
     }
 
-    if let Some(bun_dir) = bun_bin.parent() {
-        cmd.env("PATH", prepend_path(bun_dir, existing_path));
+    // Export Runtime 1 and runner root plus the Runtime 1-aware PATH shim directory
+    // (`libexec/gizlet-bun/path`) so child `bun`/`bunx` invocations (e.g. `Bun.spawn(["bun", ...])`
+    // or `#!/usr/bin/env bun`) always route through `gizlet-bun` + Runtime 1 instead of
+    // executing raw `bin/bun` against the host system loader.
+    cmd.env("GIZLET_RUNTIME_1", runtime_1);
+    if let Some(root) = derive_runtime_root(runner_root, bun_bin) {
+        cmd.env("GIZLET_RUNNER_ROOT", &root);
+    }
+    if let Some(shim_dir) = resolve_shim_dir(runner_root, bun_bin, |p| p.is_dir()) {
+        cmd.env("PATH", prepend_path(&shim_dir, existing_path));
     }
 
     if let Some((cfg, canon_dir, dirs)) = run_ctx {
@@ -151,11 +161,13 @@ fn exec_bun(
 }
 
 fn main() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut raw_args = std::env::args_os();
+    let argv0 = raw_args.next();
+    let args: Vec<OsString> = raw_args.collect();
     let env = env_config_from_process();
     let self_exe = std::env::current_exe().ok();
 
-    let cmd = match parse_args(&args, env) {
+    let cmd = match parse_invocation(argv0.as_deref(), &args, env) {
         Ok(cmd) => cmd,
         Err(err) => {
             eprintln!("gizlet-bun: {err}");
@@ -199,6 +211,7 @@ fn main() -> ExitCode {
 
             exec_bun(
                 &runtime_1,
+                cfg.env.runner_root.as_deref(),
                 &bun_bin,
                 &bun_args,
                 Some((&cfg, &canon_dir, &dirs)),
@@ -223,6 +236,7 @@ fn main() -> ExitCode {
 
             exec_bun(
                 &runtime_1,
+                env.runner_root.as_deref(),
                 &bun_bin,
                 &args,
                 None,

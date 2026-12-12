@@ -108,6 +108,7 @@ class PackagingTests(unittest.TestCase):
             self.assertIn("18656a3bf0ea5641f5796ae4213b75255579a70a0fded2f337933785568cdf84", text)
             self.assertIn("362fe32c954ec829240bd7429c53d705eef08c6bfa45ffc2d02005f857cba4dd", text)
             self.assertIn("JavaScriptCore", text)
+            self.assertIn("webkit-d6375c72affe.tar.gz", text)
             self.assertIn("TinyCC", text)
             self.assertIn("20261208T000000Z", text)
             self.assertIn("io.gizlet.runtime-bunjs-1.4.5.1-dev.1-source.tar", text)

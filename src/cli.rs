@@ -12,6 +12,8 @@ pub const RUNTIME_1_CANDIDATES: [&str; 3] = [
     DEFAULT_RUNTIME_1,
 ];
 
+pub const SHIM_PATH_REL: &str = "libexec/gizlet-bun/path";
+
 pub const USAGE: &str = "\
 usage: gizlet-bun run --dir=<dir> --entry=<relpath> --save=<save_dir> [-- <args...>]
        gizlet-bun [bun arguments...]";
@@ -68,9 +70,7 @@ fn non_empty_str(map: &HashMap<String, OsString>, key: &str) -> Option<String> {
 }
 
 fn non_empty_path(map: &HashMap<String, OsString>, key: &str) -> Option<PathBuf> {
-    map.get(key)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    map.get(key).filter(|v| !v.is_empty()).map(PathBuf::from)
 }
 
 pub fn env_config_from_map(map: &HashMap<String, OsString>) -> EnvConfig {
@@ -107,16 +107,32 @@ fn is_gizlet_flag(arg: &OsStr) -> bool {
         || b.starts_with(b"--save=")
 }
 
+fn argv0_basename(argv0: Option<&OsStr>) -> Option<&[u8]> {
+    let raw = argv0?.as_bytes();
+    if raw.is_empty() {
+        return None;
+    }
+    let name = match raw.iter().rposition(|&b| b == b'/') {
+        Some(idx) => &raw[idx + 1..],
+        None => raw,
+    };
+    (!name.is_empty()).then_some(name)
+}
+
 /// Returns `true` when `args` uses the Gizlet OS Launcher runner protocol
-/// (`run` followed by at least one `--dir`, `--entry`, or `--save` flag before `--`).
-/// Direct invocations like `gizlet-bun --version`, `gizlet-bun -e ...`, or
-/// `gizlet-bun run script.js` return `false` and pass straight through to `bin/bun`.
+/// (`run` followed by `--dir`, `--entry`, or `--save` flags before any
+/// positional script/task argument or `--`).
+///
+/// Direct invocations like `gizlet-bun --version`, `gizlet-bun -e ...`,
+/// `gizlet-bun run script.js`, or `gizlet-bun run tool.ts --dir=assets` return
+/// `false` and pass straight through to `bin/bun`.
 pub fn is_gizlet_run_invocation(args: &[OsString]) -> bool {
     if args.first().map(|a| a.as_bytes()) != Some(b"run") {
         return false;
     }
     for arg in &args[1..] {
-        if arg.as_bytes() == b"--" {
+        let bytes = arg.as_bytes();
+        if bytes == b"--" || !bytes.starts_with(b"-") {
             break;
         }
         if is_gizlet_flag(arg) {
@@ -145,7 +161,38 @@ pub fn validate_entry_relpath(entry: &str) -> Result<String, String> {
     Ok(entry.to_string())
 }
 
-/// Parses `argv[1..]` into either Gizlet runner mode or direct Bun passthrough mode.
+/// Parses `argv[0]` and `argv[1..]` into either Gizlet runner mode or direct Bun passthrough mode.
+///
+/// When invoked through a `bun` or `bunx` PATH shim symlink, arguments always pass straight
+/// through to `bin/bun` (with `"x"` prepended for `bunx`) so spawned scripts never trigger
+/// Gizlet launcher mode.
+pub fn parse_invocation(
+    argv0: Option<&OsStr>,
+    args: &[OsString],
+    env: EnvConfig,
+) -> Result<Command, String> {
+    match argv0_basename(argv0) {
+        Some(b"bun") => {
+            return Ok(Command::Passthrough {
+                args: args.to_vec(),
+                env: Box::new(env),
+            });
+        }
+        Some(b"bunx") => {
+            let mut prefixed = Vec::with_capacity(1 + args.len());
+            prefixed.push(OsString::from("x"));
+            prefixed.extend(args.iter().cloned());
+            return Ok(Command::Passthrough {
+                args: prefixed,
+                env: Box::new(env),
+            });
+        }
+        _ => {}
+    }
+    parse_args(args, env)
+}
+
+/// Parses `argv[1..]` for `gizlet-bun` into either Gizlet runner mode or passthrough mode.
 pub fn parse_args(args: &[OsString], env: EnvConfig) -> Result<Command, String> {
     if !is_gizlet_run_invocation(args) {
         return Ok(Command::Passthrough {
@@ -225,7 +272,7 @@ pub fn parse_args(args: &[OsString], env: EnvConfig) -> Result<Command, String> 
 /// Resolves the active Gizlet OS Runtime 1 root.
 /// When `GIZLET_RUNTIME_1` is set, uses it strictly; otherwise probes the
 /// standard Gizlet OS Runtime 1 mount points in priority order.
-pub fn resolve_runtime_1<F>(env_rt1: Option<&Path>, is_file: F) -> PathBuf
+pub fn resolve_runtime_1<F>(env_rt1: Option<&Path>, is_exec: F) -> PathBuf
 where
     F: Fn(&Path) -> bool,
 {
@@ -234,8 +281,8 @@ where
     }
     for cand in RUNTIME_1_CANDIDATES {
         let root = Path::new(cand);
-        if is_file(&root.join("bin/gizlet-run"))
-            || is_file(&root.join("lib/ld-linux-aarch64.so.1"))
+        if is_exec(&root.join("bin/gizlet-run"))
+            || is_exec(&root.join("lib/ld-linux-aarch64.so.1"))
         {
             return root.to_path_buf();
         }
@@ -248,7 +295,7 @@ where
 pub fn resolve_bun_bin<F>(
     runner_root: Option<&Path>,
     self_exe: Option<&Path>,
-    is_file: F,
+    is_exec: F,
 ) -> Result<PathBuf, String>
 where
     F: Fn(&Path) -> bool,
@@ -266,7 +313,7 @@ where
     }
 
     for cand in &candidates {
-        if is_file(cand) {
+        if is_exec(cand) {
             return Ok(cand.clone());
         }
     }
@@ -281,19 +328,47 @@ where
     ))
 }
 
+/// Derives the runtime root directory from `GIZLET_RUNNER_ROOT` or `bun_bin`.
+pub fn derive_runtime_root(runner_root: Option<&Path>, bun_bin: &Path) -> Option<PathBuf> {
+    if let Some(root) = runner_root.filter(|p| !p.as_os_str().is_empty()) {
+        return Some(root.to_path_buf());
+    }
+    let parent = bun_bin.parent()?;
+    if parent.file_name().and_then(OsStr::to_str) == Some("bin") {
+        parent.parent().map(Path::to_path_buf)
+    } else {
+        Some(parent.to_path_buf())
+    }
+}
+
+/// Resolves the Runtime 1-aware PATH shim directory (`libexec/gizlet-bun/path`)
+/// so child `bun`/`bunx`/`gizlet-bun` invocations never resolve the raw `bin/bun` ELF.
+pub fn resolve_shim_dir<F>(
+    runner_root: Option<&Path>,
+    bun_bin: &Path,
+    is_dir: F,
+) -> Option<PathBuf>
+where
+    F: Fn(&Path) -> bool,
+{
+    let root = derive_runtime_root(runner_root, bun_bin)?;
+    let shim_dir = root.join(SHIM_PATH_REL);
+    is_dir(&shim_dir).then_some(shim_dir)
+}
+
 /// Plans how to execute `bun_bin` against `runtime_1`: prefers `bin/gizlet-run`
 /// when present, otherwise invokes `lib/ld-linux-aarch64.so.1 --library-path <rt1>/lib`.
 pub fn build_loader_invocation<F>(
     runtime_1: &Path,
     bun_bin: &Path,
     bun_args: &[OsString],
-    is_file: F,
+    is_exec: F,
 ) -> Result<LoaderInvocation, String>
 where
     F: Fn(&Path) -> bool,
 {
     let gizlet_run = runtime_1.join("bin/gizlet-run");
-    if is_file(&gizlet_run) {
+    if is_exec(&gizlet_run) {
         let mut args = Vec::with_capacity(1 + bun_args.len());
         args.push(bun_bin.as_os_str().to_os_string());
         args.extend(bun_args.iter().cloned());
@@ -305,7 +380,7 @@ where
     }
 
     let loader = runtime_1.join("lib/ld-linux-aarch64.so.1");
-    if is_file(&loader) {
+    if is_exec(&loader) {
         let libdir = runtime_1.join("lib");
         let mut args = Vec::with_capacity(3 + bun_args.len());
         args.push(OsString::from("--library-path"));
@@ -401,7 +476,7 @@ mod tests {
     }
 
     #[test]
-    fn direct_invocations_pass_through_to_bun() {
+    fn direct_invocations_and_app_flags_named_dir_entry_save_pass_through() {
         for argv in [
             &[][..],
             &["--version"][..],
@@ -411,12 +486,45 @@ mod tests {
             &["run", "index.js"][..],
             &["run", "--watch", "dev.ts"][..],
             &["run", "--", "--dir=/not-gizlet"][..],
+            &["run", "tool.ts", "--dir=assets"][..],
+            &["run", "tool.ts", "--entry=main", "--save=out.json"][..],
+            &["run", "--watch", "tool.ts", "--dir", "assets", "--save", "out"][..],
+            &["run", "build", "--dir=/tmp/out", "--entry=app"][..],
         ] {
             let cmd = parse_args(&os(argv), EnvConfig::default()).unwrap();
             match cmd {
                 Command::Passthrough { args, .. } => assert_eq!(args, os(argv)),
                 other => panic!("expected Passthrough for {argv:?}, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn argv0_bun_and_bunx_always_pass_through_to_bun() {
+        let bun_cmd = parse_invocation(
+            Some(OsStr::new("/mnt/bun/libexec/gizlet-bun/path/bun")),
+            &os(&["run", "--dir=/tmp", "--entry=x.js", "--save=/s"]),
+            EnvConfig::default(),
+        )
+        .unwrap();
+        match bun_cmd {
+            Command::Passthrough { args, .. } => {
+                assert_eq!(args, os(&["run", "--dir=/tmp", "--entry=x.js", "--save=/s"]));
+            }
+            other => panic!("expected Passthrough for argv0=bun, got {other:?}"),
+        }
+
+        let bunx_cmd = parse_invocation(
+            Some(OsStr::new("bunx")),
+            &os(&["cowsay", "hi"]),
+            EnvConfig::default(),
+        )
+        .unwrap();
+        match bunx_cmd {
+            Command::Passthrough { args, .. } => {
+                assert_eq!(args, os(&["x", "cowsay", "hi"]));
+            }
+            other => panic!("expected Passthrough for argv0=bunx, got {other:?}"),
         }
     }
 
@@ -472,7 +580,9 @@ mod tests {
         let rt1 = resolve_runtime_1(Some(Path::new("/tmp/rt1")), |_| false);
         assert_eq!(rt1, PathBuf::from("/tmp/rt1"));
 
-        let auto_ota = resolve_runtime_1(None, |p| p == Path::new("/run/gizlet-ota-runtime/bin/gizlet-run"));
+        let auto_ota = resolve_runtime_1(None, |p| {
+            p == Path::new("/run/gizlet-ota-runtime/bin/gizlet-run")
+        });
         assert_eq!(auto_ota, PathBuf::from("/run/gizlet-ota-runtime"));
 
         let via_gizlet_run = build_loader_invocation(
@@ -502,7 +612,13 @@ mod tests {
         );
         assert_eq!(
             via_ldso.args,
-            os(&["--library-path", "/rt1/lib", "/mnt/bun/bin/bun", "/app/index.js", "arg1"])
+            os(&[
+                "--library-path",
+                "/rt1/lib",
+                "/mnt/bun/bin/bun",
+                "/app/index.js",
+                "arg1"
+            ])
         );
         assert_eq!(
             via_ldso.openssl_modules,
@@ -519,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn resolves_bun_from_runner_root_or_sibling() {
+    fn resolves_bun_and_runtime1_shim_dir_separately_from_raw_bin() {
         let from_runner = resolve_bun_bin(
             Some(Path::new("/mnt/runtime-bunjs")),
             Some(Path::new("/pkg/bin/gizlet-bun")),
@@ -527,6 +643,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(from_runner, PathBuf::from("/mnt/runtime-bunjs/bin/bun"));
+
+        let shim = resolve_shim_dir(
+            Some(Path::new("/mnt/runtime-bunjs")),
+            &from_runner,
+            |p| p == Path::new("/mnt/runtime-bunjs/libexec/gizlet-bun/path"),
+        );
+        assert_eq!(
+            shim,
+            Some(PathBuf::from("/mnt/runtime-bunjs/libexec/gizlet-bun/path"))
+        );
+
+        let shim_from_bun = resolve_shim_dir(
+            None,
+            Path::new("/mnt/runtime-bunjs/bin/bun"),
+            |p| p == Path::new("/mnt/runtime-bunjs/libexec/gizlet-bun/path"),
+        );
+        assert_eq!(
+            shim_from_bun,
+            Some(PathBuf::from("/mnt/runtime-bunjs/libexec/gizlet-bun/path"))
+        );
+
+        // When shim directory does not exist, never fall back to raw bin/ directory.
+        assert_eq!(resolve_shim_dir(None, &from_runner, |_| false), None);
 
         let from_sibling = resolve_bun_bin(
             None,
@@ -542,16 +681,22 @@ mod tests {
     #[test]
     fn prepends_path_without_duplication() {
         assert_eq!(
-            prepend_path(Path::new("/mnt/bun/bin"), Some(OsStr::new("/usr/bin:/bin"))),
-            OsString::from("/mnt/bun/bin:/usr/bin:/bin")
+            prepend_path(
+                Path::new("/mnt/bun/libexec/gizlet-bun/path"),
+                Some(OsStr::new("/usr/bin:/bin"))
+            ),
+            OsString::from("/mnt/bun/libexec/gizlet-bun/path:/usr/bin:/bin")
         );
         assert_eq!(
-            prepend_path(Path::new("/mnt/bun/bin"), Some(OsStr::new("/mnt/bun/bin:/usr/bin"))),
-            OsString::from("/mnt/bun/bin:/usr/bin")
+            prepend_path(
+                Path::new("/mnt/bun/libexec/gizlet-bun/path"),
+                Some(OsStr::new("/mnt/bun/libexec/gizlet-bun/path:/usr/bin"))
+            ),
+            OsString::from("/mnt/bun/libexec/gizlet-bun/path:/usr/bin")
         );
         assert_eq!(
-            prepend_path(Path::new("/mnt/bun/bin"), None),
-            OsString::from("/mnt/bun/bin")
+            prepend_path(Path::new("/mnt/bun/libexec/gizlet-bun/path"), None),
+            OsString::from("/mnt/bun/libexec/gizlet-bun/path")
         );
     }
 }

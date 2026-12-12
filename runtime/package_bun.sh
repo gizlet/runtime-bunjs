@@ -1,25 +1,36 @@
 #!/bin/sh
-# Packs bin/bun, bin/gizlet-bun, relative symlinks, and license notices into a
-# deterministic runtime.sqfs with zero duplicate libc6 / Mesa / ALSA / SDL2.
+# Packs bin/bun, bin/gizlet-bun, Runtime 1-aware PATH shims, relative symlinks,
+# and license notices into a deterministic runtime.sqfs with zero duplicate
+# libc6 / Mesa / ALSA / SDL2.
 set -eu
 
 out=$1
 root=/tmp/runtime-root
 mkdir -p \
     "$root/bin" \
+    "$root/libexec/gizlet-bun/path" \
     "$root/usr/bin" \
     "$root/usr/share/doc/bun" \
     "$root/usr/share/doc/runtime-bunjs" \
     "$root/usr/share/licenses/bun"
 
+# Keep raw Bun ELF binary at bin/bun and static Rust runner at bin/gizlet-bun.
 install -m 0755 /in/bun "$root/bin/bun"
 install -m 0755 /in/gizlet-bun "$root/bin/gizlet-bun"
 
+# Dedicated Runtime 1-aware PATH shim directory prepended by gizlet-bun so
+# child `bun`/`bunx`/`gizlet-bun` invocations (e.g. `Bun.spawn(["bun", ...])`
+# and `#!/usr/bin/env bun`) always route through gizlet-bun + Runtime 1 instead
+# of directly executing raw bin/bun with the host system ELF interpreter.
+ln -s ../../../bin/gizlet-bun "$root/libexec/gizlet-bun/path/bun"
+ln -s ../../../bin/gizlet-bun "$root/libexec/gizlet-bun/path/bunx"
+ln -s ../../../bin/gizlet-bun "$root/libexec/gizlet-bun/path/gizlet-bun"
+
 # Relative convenience symlinks inside runtime.sqfs.
 ln -s bin/bun "$root/bun"
-ln -s bun "$root/bin/bunx"
-ln -s ../../bin/bun "$root/usr/bin/bun"
-ln -s ../../bin/bun "$root/usr/bin/bunx"
+ln -s gizlet-bun "$root/bin/bunx"
+ln -s ../../bin/gizlet-bun "$root/usr/bin/bun"
+ln -s ../../bin/gizlet-bun "$root/usr/bin/bunx"
 ln -s ../../bin/gizlet-bun "$root/usr/bin/gizlet-bun"
 
 # License and copyright notices.

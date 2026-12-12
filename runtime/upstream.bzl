@@ -18,7 +18,12 @@ BUN_SOURCE_ARCHIVE = BUN_TAG + ".tar.gz"
 BUN_SOURCE_URL = "https://github.com/oven-sh/bun/archive/refs/tags/" + BUN_TAG + ".tar.gz"
 BUN_SOURCE_SHA256 = "118dc25c12ec4ef3d95b597866a477079e170a071c79ccebca90954e05b0215e"
 
+BUN_WEBKIT_REPO = "https://github.com/oven-sh/WebKit.git"
 BUN_WEBKIT_COMMIT = "d6375c72affe0f70222cdcb45012b10f0bf3a9d5"
+BUN_WEBKIT_TREE = "26b64acb953715409b4b484443baec30789eee75"
+BUN_WEBKIT_ARCHIVE = "webkit-" + BUN_WEBKIT_COMMIT[:12] + ".tar.gz"
+BUN_WEBKIT_TAR_SHA256 = "6ea68770a37ec64faa9dae36e5e194a4849322efaabeb73e6af5b49a5bbcfc79"
+
 BUN_TINYCC_COMMIT = "05f0fafaa3be31e31d7b4b5c17dc60f62c991171"
 BUN_TINYCC_ARCHIVE = "tinycc-" + BUN_TINYCC_COMMIT[:12] + ".tar.gz"
 BUN_TINYCC_URL = "https://github.com/oven-sh/tinycc/archive/" + BUN_TINYCC_COMMIT + ".tar.gz"
