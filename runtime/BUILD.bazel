@@ -1,0 +1,84 @@
+load("@gizlet_os//devops/bazel/debian:defs.bzl", "debian_rootfs")
+load("@rules_rust//rust:defs.bzl", "rust_test")
+load(
+    "//bazel:runtime.bzl",
+    "bun_runtime_sqfs",
+    "gizlet_bun_binary",
+    "krun_vm_test",
+    "runtime1_fixture",
+)
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files([
+    "package_bun.sh",
+    "smoke_bun.sh",
+    "upstream.bzl",
+])
+
+debian_rootfs(
+    name = "bookworm-root",
+    bootstrap_busybox = "@bookworm//:bootstrap/bin/busybox",
+    debs = "@bookworm//:debs",
+)
+
+gizlet_bun_binary(
+    name = "gizlet-bun",
+    lock = "//:Cargo.lock",
+    manifest = "//:Cargo.toml",
+    srcs = ["//:src"],
+    target_std = "@rust_std_aarch64_unknown_linux_musl//:rust_std",
+)
+
+rust_test(
+    name = "gizlet_bun_unit_test",
+    size = "small",
+    srcs = ["//:src"],
+    crate_root = "//:src/main.rs",
+    edition = "2024",
+)
+
+genrule(
+    name = "bun-license",
+    srcs = ["@bun//:LICENSE.md"],
+    outs = ["bun-LICENSE.md"],
+    cmd = "cp $(location @bun//:LICENSE.md) $@",
+)
+
+bun_runtime_sqfs(
+    name = "runtime",
+    bun = "@bun//:bun",
+    bun_license = "@bun//:LICENSE.md",
+    out = "runtime.sqfs",
+    repo_license = "//:LICENSE",
+    root = ":bookworm-root",
+    runner = ":gizlet-bun",
+    script = "package_bun.sh",
+)
+
+runtime1_fixture(
+    name = "runtime1-fixture",
+    debs = "@forky_runtime1//:debs",
+    out = "runtime1-fixture.tar.gz",
+    root = ":bookworm-root",
+)
+
+krun_vm_test(
+    name = "bun_smoke_test",
+    cpus = 4,
+    data = [
+        ":gizlet-bun",
+        ":runtime",
+        ":runtime1-fixture",
+    ],
+    guest_args = [
+        "$(rootpath :runtime)",
+        "$(rootpath :runtime1-fixture)",
+        "$(rootpath :gizlet-bun)",
+    ],
+    mem = 4096,
+    root = ":bookworm-root",
+    size = "small",
+    src = "smoke_bun.sh",
+    timeout = "moderate",
+)

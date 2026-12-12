@@ -1,0 +1,22 @@
+{
+ "snapshot": "20261120T000000Z",
+ "suite": "bookworm",
+ "architecture": "arm64",
+ "required": true,
+ "packages": [
+  "binutils",
+  "busybox-static",
+  "bzip2",
+  "dpkg",
+  "file",
+  "patch",
+  "python3",
+  "squashfs-tools",
+  "xz-utils"
+ ],
+ "prefer": {
+  "awk": "mawk",
+  "pkg-config": "pkgconf"
+ },
+ "exclude": []
+}

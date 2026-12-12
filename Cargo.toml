@@ -1,0 +1,19 @@
+[package]
+name = "gizlet-bun"
+version = "1.4.5"
+edition = "2024"
+license = "MIT"
+description = "Gizlet OS Schema 3 runner for the shared Bun JS/TS ARM64 runtime"
+
+[[bin]]
+name = "gizlet-bun"
+path = "src/main.rs"
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
