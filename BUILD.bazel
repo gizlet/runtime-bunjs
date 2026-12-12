@@ -1,0 +1,32 @@
+exports_files(
+    [
+        "Cargo.lock",
+        "Cargo.toml",
+        "LICENSE",
+        "README.md",
+        "gizlet.toml",
+        "src/main.rs",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "src",
+    srcs = glob(["src/**/*.rs"]),
+    visibility = ["//visibility:public"],
+)
+
+alias(
+    name = "gizlet-bun",
+    actual = "//runtime:gizlet-bun",
+)
+
+alias(
+    name = "runtime",
+    actual = "//runtime:runtime",
+)
+
+alias(
+    name = "bun_smoke_test",
+    actual = "//runtime:bun_smoke_test",
+)

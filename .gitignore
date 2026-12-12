@@ -1,0 +1,9 @@
+bazel-*
+dist/
+target/
+.cache/
+__pycache__/
+*.pyc
+*.gzl
+*.sqfs
+.DS_Store

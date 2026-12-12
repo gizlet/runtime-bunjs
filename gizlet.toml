@@ -1,0 +1,24 @@
+id = "io.gizlet.runtime-bunjs"
+name = "Bun JS Runtime"
+version = "1.4.5.1"
+kind = "runtime"
+description = "Shared Bun 1.4.5 JavaScript/TypeScript ARM64 runtime for Gizlet OS, linking Runtime 1 glibc."
+color = "#C27A3E"
+license = "MIT"
+runtime = 1
+
+[names]
+zh-CN = "Bun JS 运行时"
+
+[descriptions]
+zh-CN = "适用于 Gizlet OS 的共享 Bun 1.4.5 JavaScript/TypeScript ARM64 运行时，复用 Runtime 1 的 glibc。"
+
+[links]
+website = "https://bun.sh"
+
+[[packages]]
+target = "aarch64-unknown-linux-gnu"
+tier = "lite"
+entry = "bin/gizlet-bun"
+rootfs = "runtime.sqfs"
+mount_names = ["bun.squashfs", "bunjs.squashfs"]
